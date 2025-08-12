@@ -1,18 +1,18 @@
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
 
 public class EmployeeManagement {
 
-    private static final List<Employee> employees = new CopyOnWriteArrayList<>();
     private static final Scanner scanner = new Scanner(System.in);
 
     public static void main(String[] args) {
-        System.out.println("Welcome to the Employee Management System!\n");
-
-        // Sample Data
-        seedInitialData();
+        System.out.println("Welcome to the Employee Management System\n");
 
         boolean running = true;
         while (running) {
@@ -53,39 +53,9 @@ public class EmployeeManagement {
         }
     }
 
-    private static void seedInitialData() {
-        Employee e1 = new Employee.Builder()
-                .setName("Jeevan")
-                .setAge(22)
-                .setDept("Development")
-                .setSalary(25000)
-                .setManager("Alice")
-                .build();
-
-        Employee e2 = new Employee.Builder()
-                .setName("Ravi")
-                .setAge(28)
-                .setDept("Testing")
-                .setSalary(30000)
-                .setManager("Alice")
-                .build();
-
-        Manager manager = (Manager) new Manager.Builder()
-                .setName("Alice")
-                .setAge(35)
-                .setDept("Development")
-                .setSalary(50000)
-                .build();
-
-        manager.addEmployee(e1);
-        manager.addEmployee(e2);
-
-        employees.add(manager);
-        employees.add(e1);
-        employees.add(e2);
-    }
-
     private static void createEmployeeOrManager() {
+
+        String uuid = UUID.randomUUID().toString();
         System.out.print("Is this a Manager? (yes/no): ");
         String isManager = scanner.nextLine().trim().toLowerCase();
 
@@ -98,53 +68,73 @@ public class EmployeeManagement {
         System.out.print("Salary: ");
         double salary = Double.parseDouble(scanner.nextLine());
 
-        if (isManager.equals("yes")) {
-            Manager manager = (Manager) new Manager.Builder()
-                    .setName(name)
-                    .setAge(age)
-                    .setDept(dept)
-                    .setSalary(salary)
-                    .build();
-            employees.add(manager);
-        } else {
-            System.out.print("Manager Name (optional): ");
-            String managerName = scanner.nextLine();
-            Employee emp = new Employee.Builder()
-                    .setName(name)
-                    .setAge(age)
-                    .setDept(dept)
-                    .setSalary(salary)
-                    .setManager(managerName.isEmpty() ? null : managerName)
-                    .build();
-            employees.add(emp);
+        String managerName = null;
+        if(!isManager.equals("yes")){
+            System.out.println("Manager Name :");
+            managerName = scanner.nextLine();
+            if(managerName.isEmpty()) {managerName = null;}
         }
+        String sql = "INSERT INTO employees (id,name,age,dept,salary,manager) VALUES (?,?,?,?,?,?)";
 
-        System.out.println("Employee created successfully.");
+        try(Connection conn = JDBCUtil.getConnection();
+        PreparedStatement pstmt = conn.prepareStatement(sql)){
+            pstmt.setString(1,uuid);
+            pstmt.setString(2,name);
+            pstmt.setInt(3,age);
+            pstmt.setString(4,dept);
+            pstmt.setDouble(5,salary);
+            pstmt.setString(6,isManager.equals("yes")? null:managerName);
+
+            int rows = pstmt.executeUpdate();
+            System.out.println(rows>0?"Employee created successfully" : "Insert failed");
+
+        }catch (SQLException e){
+            System.err.println("Error:"+e.getMessage());
+        }
     }
 
     private static void displayAllEmployees() {
-        System.out.println("\nAll Employees:");
-        employees.forEach(e -> {
-            String managerName = e.getManager().orElse("No Manager");
-            System.out.println(e.getName() + " - " + e.getDept() + " - " + e.getAge() + " - ₹" + e.getSalary() + " - Manager: " + managerName);
-        });
+        String sql = "SELECT * FROM employees";
+
+        try(Connection conn = JDBCUtil.getConnection();
+        PreparedStatement pstmt = conn.prepareStatement(sql);
+            ResultSet rs = pstmt.executeQuery()){
+
+            System.out.println("\n All Employees:");
+            while(rs.next()){
+                String name = rs.getString("name");
+                int age = rs.getInt("age");
+                String dept = rs.getString("dept");
+                double salary = rs.getDouble("salary");
+                String manager = rs.getString("manager");
+
+                System.out.println(name + "-" + age + "-" + dept + "-" + salary + "-Manager:" + (manager!=null? manager:"None"));
+            }
+        }catch (SQLException e){
+            System.err.println("Error:"+e.getMessage());
+        }
     }
 
     private static void deleteEmployee() {
+
         System.out.print("Enter the name of the Employee to remove: ");
         String nameToDelete = scanner.nextLine();
 
-        // Also remove from manager's internal list
-        employees.stream()
-                .filter(e -> e instanceof Manager)
-                .map(e -> (Manager) e)
-                .forEach(mgr -> mgr.removeEmployee(nameToDelete));
+        String sql = "DELETE FROM employees WHERE name = ?";
 
-        boolean removed = employees.removeIf(emp -> emp.getName().equalsIgnoreCase(nameToDelete));
-        if (removed) {
-            System.out.println("Employee '" + nameToDelete + "' removed.");
-        } else {
-            System.out.println("Employee not found.");
+        try(Connection conn = JDBCUtil.getConnection();
+        PreparedStatement pstmt = conn.prepareStatement(sql)){
+
+            pstmt.setString(1,nameToDelete);
+            int rowsDeleted = pstmt.executeUpdate();
+
+            if(rowsDeleted>0){
+                System.out.println("\n Employee" +nameToDelete+ "removed successfully");
+            }else{
+                System.out.println("\n Employee" +nameToDelete+ "not found in database.");
+            }
+        }catch (SQLException e){
+            System.err.println("Error:" +e.getMessage());
         }
     }
 
@@ -152,31 +142,68 @@ public class EmployeeManagement {
         System.out.print("Enter department to update salaries: ");
         String dept = scanner.nextLine();
 
-        ExecutorService executor = Executors.newFixedThreadPool(2);
+        String selectSQL = "SELECT id, name, salary FROM employees WHERE dept = ?";
+        String updateSQL = "UPDATE employees SET salary = salary + 2000 WHERE dept = ?";
 
-        Runnable updater = () -> employees.stream()
-                .filter(e -> e.getDept().equalsIgnoreCase(dept))
-                .forEach(e -> {
-                    double newSalary = e.getSalary() + 2000;
-                    System.out.println("Updated salary for " + e.getName() + ": ₹" + newSalary);
-                });
+        try (Connection conn = JDBCUtil.getConnection();
+             PreparedStatement selectStmt = conn.prepareStatement(selectSQL);
+             PreparedStatement updateStmt = conn.prepareStatement(updateSQL)) {
 
-        Future<?> future = executor.submit(updater);
-        executor.shutdown();
-        try {
-            future.get(); // Wait for salary update to complete
-        } catch (InterruptedException | ExecutionException e) {
+            // Show affected employees before update
+            selectStmt.setString(1, dept);
+            ResultSet rs = selectStmt.executeQuery();
+
+            boolean found = false;
+            System.out.println("\nEmployees in '" + dept + "' before update:");
+            while (rs.next()) {
+                found = true;
+                String name = rs.getString("name");
+                double currentSalary = rs.getDouble("salary");
+                System.out.println("- " + name + ": ₹" + currentSalary);
+            }
+
+            if (!found) {
+                System.out.println("No employees found in department: " + dept);
+                return;
+            }
+            // Perform update
+            updateStmt.setString(1, dept);
+            int rowsUpdated = updateStmt.executeUpdate();
+
+            System.out.println("\nSalaries updated for " + rowsUpdated + " employees in department '" + dept + "'.");
+
+        } catch (SQLException e) {
             System.err.println("Error during salary update: " + e.getMessage());
         }
     }
 
     private static void groupByDepartment() {
-        System.out.println("\n Grouped by Department:");
-        employees.stream()
-                .collect(Collectors.groupingBy(Employee::getDept))
-                .forEach((dept, empList) -> {
-                    System.out.println(dept + ":");
-                    empList.forEach(e -> System.out.println(" - " + e.getName()));
-                });
+        String sql = "SELECT dept, name FROM employees ORDER BY dept";
+
+        Map<String, List<String>> grouped = new LinkedHashMap<>();
+
+        try (Connection conn = JDBCUtil.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+
+            while (rs.next()) {
+                String dept = rs.getString("dept");
+                String name = rs.getString("name");
+
+                grouped.computeIfAbsent(dept, k -> new ArrayList<>()).add(name);
+            }
+
+            System.out.println("\nGrouped by Department:");
+            grouped.forEach((dept, names) -> {
+                System.out.println(dept + ":");
+                names.forEach(name -> System.out.println(" - " + name));
+            });
+
+        } catch (SQLException e) {
+            System.err.println("Error during grouping: " + e.getMessage());
+        }
     }
 }
+
+//transaction management,batch processing
+//metadata,security,connection pooling.
